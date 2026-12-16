@@ -6,6 +6,7 @@ use craft::ui::contract::Bind;
 use craft::ui::runtime::env::ShellRegions;
 use craft::ui::shell::{AppShell, ScreenModeSet, Slot, SlotSize};
 
+use crate::android_doc_tabs;
 use crate::i18n;
 use crate::language_packs;
 
@@ -102,6 +103,9 @@ impl WordApp {
             .window_title(self.window_title())
             .page(self.ui.backstage, crate::backstage::scope(), |_| None, crate::backstage::show)
             .title_bar(WordApp::title_bar_slot_version, chrome::title_bar::show)
+            // Android has no native windows to switch open documents between (see `single-window-android.patch`),
+            // so a tab strip switches, closes and adds them instead, once there is more than one to choose from.
+            .top(Slot::new("androidDocTabs").size(SlotSize::Content).visible(android_doc_tabs::visible(self)), |_| None, android_doc_tabs::show)
             .top(Slot::new("screenBar").screen_bar(), WordApp::screen_bar_slot_version, chrome::screen_bar::show)
             // The ribbon is a tab strip over a group row: its slots are as tall as it is and stack it. A slot of the
             // default size is one options bar high and lays its content in one line, which put the groups beside the

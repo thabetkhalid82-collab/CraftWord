@@ -256,9 +256,12 @@ impl WordApp {
         match picked {
             Picked::Cancelled => Some(self.finish_pick(d.after, None)),
             Picked::Unavailable(cause) => {
-                #[cfg(not(target_arch = "wasm32"))]
+                // `craft::dialogs` (rfd) does not build for wasm32 or Android (see this crate's own
+                // Cargo.toml); Android has its own file picker (`self.host.files()`, above) and reaches
+                // this branch only if that one itself reports unavailable.
+                #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
                 self.status(craft::dialogs::ui::UnavailableWords::default().sentence(&cause));
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(any(target_arch = "wasm32", target_os = "android"))]
                 self.status(format!("No file dialog can open: {cause}"));
                 Some(self.finish_pick(d.after, None))
             }

@@ -161,6 +161,9 @@ struct MenuChoice {
     page: RefCell<Option<&'static str>>,
     about: Cell<bool>,
     discord: Cell<bool>,
+    android_releases: Cell<bool>,
+    share_log: Cell<bool>,
+    doc_folder: Cell<bool>,
 }
 
 /// The File page, shown in the shell's page slot: the side menu and the active page. Without a
@@ -216,6 +219,15 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut BodyCx<'_>, app: &mut WordApp) {
     }
     if choice.discord.get() {
         let _ = app.run("ui.discord", json!({}));
+    }
+    if choice.android_releases.get() {
+        app.canvas.open_url = Some("https://github.com/HansaraKehan/CraftWord/releases".into());
+    }
+    if choice.share_log.get() {
+        app.canvas.open_url = Some("android-app://share-log".into());
+    }
+    if choice.doc_folder.get() {
+        app.canvas.open_url = Some("android-app://document-folder".into());
     }
 }
 
@@ -295,7 +307,7 @@ fn side_menu(ui: &mut Ui, band: f32, current: &str, has_document: bool, show_dis
 fn footer_links(ui: &mut Ui, show_discord: bool, choice: &MenuChoice) {
     if show_discord
         && clicked(
-            &Button::new(label("Discord community"))
+            &Button::new(label("Follow the developer"))
                 .id_salt("backstage-discord")
                 .variant(Variant::GHOST)
                 .sizing(Sizing::FillWidth)
@@ -309,6 +321,36 @@ fn footer_links(ui: &mut Ui, show_discord: bool, choice: &MenuChoice) {
         &Button::new(label("About")).id_salt("backstage-about").variant(Variant::GHOST).sizing(Sizing::FillWidth).align(HAlign::Start).show(ui),
     ) {
         choice.about.set(true);
+    }
+    if clicked(
+        &Button::new(label("Android app / updates"))
+            .id_salt("backstage-android-releases")
+            .variant(Variant::GHOST)
+            .sizing(Sizing::FillWidth)
+            .align(HAlign::Start)
+            .show(ui),
+    ) {
+        choice.android_releases.set(true);
+    }
+    if clicked(
+        &Button::new(label("Share debug log"))
+            .id_salt("backstage-share-log")
+            .variant(Variant::GHOST)
+            .sizing(Sizing::FillWidth)
+            .align(HAlign::Start)
+            .show(ui),
+    ) {
+        choice.share_log.set(true);
+    }
+    if clicked(
+        &Button::new(label("Document Folder…"))
+            .id_salt("backstage-doc-folder")
+            .variant(Variant::GHOST)
+            .sizing(Sizing::FillWidth)
+            .align(HAlign::Start)
+            .show(ui),
+    ) {
+        choice.doc_folder.set(true);
     }
 }
 

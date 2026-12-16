@@ -22,6 +22,12 @@ pub fn specs() -> Vec<CommandSpec> {
             .pure(),
         CommandSpec::new("font.list", "Added Fonts", "Home › Font", list).params(r#"{"all"?: bool (also every available family)}"#).pure(),
         CommandSpec::new("font.remove", "Remove Added Font", "Home › Font", remove).params(r#"{"family": string}"#).pure(),
+        CommandSpec::new("font.missingReplacements", "Missing Fonts", "Home › Font", android_missing_replacements)
+            .params(r#"{"clear"?: bool (forget them, e.g. before opening another document)} — the document's fonts this device lacks, with the replacement in use for each, and the families to choose from"#)
+            .pure(),
+        CommandSpec::new("font.replace", "Replace Missing Font…", "Home › Font", android_replace_font)
+            .params(r#"{"family": string (the missing font), "with"?: string (an installed family; none: back to the automatic substitute), "path"?: string (a TTF/OTF file to add and use)}"#)
+            .pure(),
         CommandSpec::new("font.loadSystem", "Load System Installed Fonts…", "Home › Font", load_system).pure(),
         CommandSpec::new("font.missing", "Missing Fonts", "Status Bar", missing)
             .params(r#"{} → {"missing": [{"font": string, "shownAs": [string] (the families drawn instead), "metricCompatible": bool (its substitute measures like the font), "download"?: {"name": string, "publisher": string, "url": string, "restricted": bool (the publisher limits who may use it: check its licence terms)} (its publisher's download page, when it offers the font at no charge)}]} — the text the current view shows"#)
@@ -113,6 +119,58 @@ fn list(_: &mut Session, v: &Value) -> CmdResult {
         out["families"] = json!(db.families());
     }
     Ok(out)
+}
+
+/// The fonts the document asked for that aren't installed, what each is drawn with now, and the
+/// families that can be picked instead.
+fn android_missing_replacements(_: &mut Session, v: &Value) -> CmdResult {
+    let chosen = wordcraft_fonts::word::replacements();
+    let fonts: Vec<Value> = wordcraft_fonts::word::missing_families(p::bool(v, "clear") == Some(true))
+        .into_iter()
+        .map(|family| {
+            let with = chosen.iter().find(|(a, _)| a.eq_ignore_ascii_case(&family)).map(|(_, b)| b.clone());
+            json!({"family": family, "replacement": with})
+        })
+        .collect();
+    Ok(json!({"missing": fonts, "families": FontDb::global().families()}))
+}
+
+/// Draw a missing font with an installed one (or with a font file the person adds), or go back to
+/// the automatic substitute. Kept in the user font folder, so it holds the next time.
+fn android_replace_font(s: &mut Session, v: &Value) -> CmdResult {
+    let family = p::str(v, "family").map(str::trim).filter(|f| !f.is_empty()).ok_or_else(|| CmdError::Params("family is required".into()))?;
+    let dir = FontDb::global().user_font_dir();
+    check_font_store(dir.as_deref())?;
+    let mut with = p::str(v, "with").map(|w| w.trim().to_string()).filter(|w| !w.is_empty());
+    if let Some(path) = p::str(v, "path") {
+        // A font file picked as the replacement: add it, then use the family it brings.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let bytes = read_font_file(path)?;
+            let r = FontDb::global().install_font(path, &bytes).map_err(|e| CmdError::Failed(e.to_string()))?;
+            with = r.font.families().into_iter().next();
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = path;
+            return Err(CmdError::Failed("reading files by path isn't available on the web".into()));
+        }
+    }
+    if let Some(w) = &with
+        && !FontDb::global().has_family(w)
+    {
+        return Err(CmdError::Failed(format!("{w} isn't an available font")));
+    }
+    wordcraft_fonts::word::set_replacement(family, with.as_deref());
+    if let Some(dir) = dir {
+        wordcraft_fonts::word::save_replacements(&dir);
+    }
+    s.relayout();
+    s.status = match &with {
+        Some(w) => format!("{family} is drawn with {w}"),
+        None => format!("{family} is drawn with the automatic substitute"),
+    };
+    Ok(json!({"family": family, "replacement": with}))
 }
 
 fn remove(s: &mut Session, v: &Value) -> CmdResult {

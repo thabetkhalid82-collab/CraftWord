@@ -51,8 +51,15 @@ zbus = "=5.19.0"
 # Comment times in the user's own time zone (`local_time.rs`); the web app asks the browser.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
-# The native file dialogs (rfd) and the self-updater (ureq, ring) do not build for wasm32.
+
+# The native file dialogs (rfd, through craft's "dialogs" feature) do not build for wasm32 or Android -
+# rfd has no Android backend at all (see `file_dialogs.rs`'s own Android-vs-rest split for the one UI
+# string that otherwise needs it); the self-updater (ureq, ring), via "update", is fine on Android too.
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 craft = { workspace = true, features = ["dialogs", "update"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+craft = { workspace = true, features = ["update"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # The browser clock (`SystemTime::now()`/`Instant::now()` panic on wasm32).

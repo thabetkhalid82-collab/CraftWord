@@ -277,10 +277,10 @@ const DISCORD_ICON: CustomVariant = CustomVariant::new::<IconButtonStyleKey>("wo
 fn trailing(app: &mut WordApp, ui: &mut Ui, step: usize) -> Option<egui::Rect> {
     let mut rects = vec![super::search::show(app, ui, step >= 2)];
     if app.ui.show_discord {
-        let tip = TooltipSpec::new(tl!("Join the ArtCraft community on Discord").to_string());
+        let tip = TooltipSpec::new(tl!("Follow the developer of this Android build on GitHub").to_string());
         let clicked = if step >= 1 {
-            let out = IconButton::new(IconId::new("discordPill"))
-                .label(tl!("Discord").to_string())
+            let out = IconButton::new(IconId::new("link"))
+                .label(tl!("Follow").to_string())
                 .variant(Variant::Custom(DISCORD_ICON))
                 .glyphs(GlyphRole::Tool)
                 .tooltip(tip)
@@ -288,8 +288,7 @@ fn trailing(app: &mut WordApp, ui: &mut Ui, step: usize) -> Option<egui::Rect> {
             rects.push(out.response.rect);
             out.response.clicked()
         } else {
-            let out =
-                Button::new(tl!("Discord").to_string()).icon(IconId::new("discordPill")).variant(Variant::Custom(DISCORD_PILL)).tooltip(tip).show(ui);
+            let out = Button::new(tl!("Follow").to_string()).icon(IconId::new("link")).variant(Variant::Custom(DISCORD_PILL)).tooltip(tip).show(ui);
             rects.push(out.response.rect);
             out.clicked()
         };

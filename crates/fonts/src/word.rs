@@ -3,7 +3,7 @@
 //! metrics (Windows ascent/descent, which is what Word uses for single line spacing).
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 use skrifa::raw::TableProvider;
 
@@ -698,7 +698,12 @@ fn resolve_family(db: &FontDb, family: &str) -> FamilyResolution {
             (family.to_string(), false, None)
         } else if base != family && db.has_family(base) {
             (base.to_string(), false, None)
+        } else if let Some(chosen) = chosen_replacement(db, family) {
+            // The person picked this font for the missing family.
+            note_missing(family);
+            (chosen, true, None)
         } else {
+            note_missing(family);
             (substitute(db, base).unwrap_or(crate::FALLBACK_FAMILY).to_string(), true, core_metric_font(base))
         };
     }
@@ -827,6 +832,95 @@ pub fn resolve(family: &str, bold: bool, italic: bool) -> Resolved {
         }
     }
     r
+}
+
+/// Fonts the person chose to draw a missing family with: lowercase family → installed family.
+fn replacements_map() -> &'static RwLock<HashMap<String, (String, String)>> {
+    static MAP: OnceLock<RwLock<HashMap<String, (String, String)>>> = OnceLock::new();
+    MAP.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Missing families layout asked for (name as the document spells it), most recent last.
+fn missing_seen() -> &'static Mutex<Vec<String>> {
+    static SEEN: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    SEEN.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+const MISSING_SEEN_MAX: usize = 256;
+
+fn note_missing(family: &str) {
+    let name = family.trim();
+    if name.is_empty() || name.len() > FAMILY_KEY_MAX {
+        return;
+    }
+    let mut seen = missing_seen().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if seen.len() < MISSING_SEEN_MAX && !seen.iter().any(|s| s.eq_ignore_ascii_case(name)) {
+        seen.push(name.to_string());
+    }
+}
+
+/// The families a document asked for that this device doesn't have, as layout met them (each
+/// drawn with a substitute): what to offer a replacement for. `clear` forgets them, e.g. when
+/// another document opens.
+pub fn missing_families(clear: bool) -> Vec<String> {
+    let mut seen = missing_seen().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if clear { std::mem::take(&mut *seen) } else { seen.clone() }
+}
+
+/// Draw the missing family `family` with the installed family `with` (`None`: the automatic
+/// substitute again). Text already laid out is laid out again by whoever calls this.
+pub fn set_replacement(family: &str, with: Option<&str>) {
+    let key = family.trim().to_lowercase();
+    if key.is_empty() {
+        return;
+    }
+    let mut map = replacements_map().write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match with.map(str::trim).filter(|w| !w.is_empty()) {
+        Some(w) => map.insert(key, (family.trim().to_string(), w.to_string())),
+        None => map.remove(&key),
+    };
+    drop(map);
+    FontDb::global().fonts_replaced();
+}
+
+/// The replacements chosen so far: (missing family, family drawn instead).
+pub fn replacements() -> Vec<(String, String)> {
+    let mut v: Vec<_> = replacements_map().read().unwrap_or_else(std::sync::PoisonError::into_inner).values().cloned().collect();
+    v.sort();
+    v
+}
+
+const REPLACEMENTS_FILE: &str = "replacements.tsv";
+
+/// Keep the replacements in `dir` (the user font folder), so they hold the next time.
+pub fn save_replacements(dir: &std::path::Path) {
+    let text: String = replacements().iter().map(|(a, b)| format!("{}\t{}\n", a.replace(['\t', '\n'], " "), b.replace(['\t', '\n'], " "))).collect();
+    if text.is_empty() {
+        let _ = std::fs::remove_file(dir.join(REPLACEMENTS_FILE));
+    } else if std::fs::create_dir_all(dir).is_ok() {
+        let _ = std::fs::write(dir.join(REPLACEMENTS_FILE), text);
+    }
+}
+
+/// Read the replacements kept in `dir` (after its fonts are loaded).
+pub fn load_replacements(dir: &std::path::Path) {
+    let Ok(text) = std::fs::read_to_string(dir.join(REPLACEMENTS_FILE)) else { return };
+    let mut map = replacements_map().write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for line in text.lines().take(1000) {
+        if let Some((a, b)) = line.split_once('\t') {
+            let (a, b) = (a.trim(), b.trim());
+            if !a.is_empty() && !b.is_empty() && a.len() <= FAMILY_KEY_MAX && b.len() <= FAMILY_KEY_MAX {
+                map.insert(a.to_lowercase(), (a.to_string(), b.to_string()));
+            }
+        }
+    }
+}
+
+/// The family the person chose for the missing `family`, when it is installed.
+fn chosen_replacement(db: &FontDb, family: &str) -> Option<String> {
+    let map = replacements_map().read().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (_, with) = map.get(&family.trim().to_lowercase())?;
+    db.has_family(with).then(|| with.clone())
 }
 
 pub(crate) fn resolve_with_db(db: &FontDb, family: &str, bold: bool, italic: bool) -> Resolved {

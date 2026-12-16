@@ -128,7 +128,10 @@ impl Windows {
         let mut list = WindowList::new();
         let id = list.open(Window::new(doc, None, None, false));
         Windows {
-            native: cfg!(not(target_arch = "wasm32")),
+            // Android has one surface, not real OS windows (eframe/android-activity has no
+            // multi-viewport support): documents switch in one window, as on the web, instead
+            // of each getting its own (unopenable) native window.
+            native: cfg!(not(target_arch = "wasm32")) && !cfg!(target_os = "android"),
             list,
             root: id,
             shown: id,
