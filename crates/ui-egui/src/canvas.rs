@@ -692,10 +692,12 @@ fn navigation_options(animations: bool) -> NavigationOptions {
     options.wheel = WheelScheme::Document;
     // Browsers report three lines per notch where native platforms report one.
     options.wheel_line = if cfg!(target_arch = "wasm32") { crate::scroll::NOTCH_PX / 3.0 } else { crate::scroll::NOTCH_PX };
-    options.eased_wheel = animations;
-    // macOS, Windows and the web send their own touchpad momentum; elsewhere (Wayland, X11) the lift ends the scroll
-    // and the app glides on (#8855).
-    options.touchpad_glide = !cfg!(any(target_os = "macos", target_os = "ios", target_os = "windows", target_arch = "wasm32"));
+    // Android touch gestures feed exact finger deltas and their own lift momentum; easing those deltas
+    // makes the pages lag behind the finger and framework gliding would apply a second fling.
+    options.eased_wheel = animations && !cfg!(target_os = "android");
+    // macOS, Windows and the web send their own touchpad momentum; Android drives finger flings in its host.
+    // Elsewhere (Wayland, X11) the lift ends the scroll and the app glides on (#8855).
+    options.touchpad_glide = !cfg!(any(target_os = "android", target_os = "macos", target_os = "ios", target_os = "windows", target_arch = "wasm32"));
     options
 }
 
@@ -982,6 +984,50 @@ fn show_pages(app: &mut WordApp, ui: &mut Ui, layout: &Arc<DocLayout>, full: Rec
                 crate::mini_toolbar::show(app, ui, body);
             }
         });
+    let scroll_metrics = if cfg!(target_os = "android") {
+        body_view.and_then(|view| {
+            let first = out.layout.rects.first()?;
+            let (min_x, max_x, min_y, max_y) = out.layout.rects.iter().fold((first.x0, first.x1, first.y0, first.y1), |bounds, rect| {
+                (bounds.0.min(rect.x0), bounds.1.max(rect.x1), bounds.2.min(rect.y0), bounds.3.max(rect.y1))
+            });
+            let view_width = f64::from(view.rect.width()) / view.zoom.max(f64::EPSILON);
+            let view_height = f64::from(view.rect.height()) / view.zoom.max(f64::EPSILON);
+            Some((
+                view.center.x - view_width / 2.0,
+                min_x,
+                (max_x - view_width).max(min_x),
+                view.center.y - view_height / 2.0,
+                min_y,
+                (max_y - view_height).max(min_y),
+            ))
+        })
+    } else {
+        None
+    };
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("android.scroll_metrics"), scroll_metrics));
+    let scrollbar = scroll_metrics.filter(|(_, _, _, _, min_top, max_top)| max_top > min_top).map(|_| {
+        let width = ui.spacing().interact_size.x.max(44.0);
+        Rect::from_min_max(pos2(body_rect.max.x - width, body_rect.min.y), body_rect.max)
+    });
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("android.scrollbar_rect"), scrollbar));
+    if let Some(view) = body_view
+        && let Some(track) = scrollbar
+        && let Some((_, _, _, _, document_top, max_top)) = scroll_metrics
+    {
+        let view_height = f64::from(view.rect.height()) / view.zoom.max(f64::EPSILON);
+        let scroll_range = max_top - document_top;
+        if scroll_range > 0.0 {
+            let current_top = view.center.y - view_height / 2.0;
+            let position = ((current_top - document_top) / scroll_range).clamp(0.0, 1.0);
+            let mut value = (1.0 - position) as f32;
+            let response = ui.put(track, egui::Slider::new(&mut value, 0.0..=1.0).vertical().show_value(false).text(tl!("Document scroll")));
+            if response.changed() {
+                let top = document_top + (1.0 - f64::from(value)) * scroll_range;
+                state.offset.1 += (top - current_top) * view.zoom;
+                ui.ctx().request_repaint();
+            }
+        }
+    }
     let caret = caret_after.or(caret);
     app.canvas.page_keys = source.into_keys();
     let side = out.spacing.side as f32;
