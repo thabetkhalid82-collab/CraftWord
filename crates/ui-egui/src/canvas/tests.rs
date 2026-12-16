@@ -1590,6 +1590,33 @@ fn space_and_enter_on_the_canvas_do_not_interrupt_ime() {
     assert!(h.state().canvas.focused(&h.ctx.clone()), "enter leaves the canvas focused");
 }
 
+#[test]
+fn arabic_ime_and_hardware_text_keep_unicode_and_editing_keys() {
+    let app = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), Default::default());
+    let mut h = composing_harness(app);
+    let arabic = "مَرْحَبًا";
+
+    h.event(egui::Event::Ime(egui::ImeEvent::Preedit { text: arabic.into(), active_range_chars: None }));
+    h.app_frame();
+    assert_eq!(h.state().canvas.ime_preedit, arabic, "the IME composition is retained as Unicode");
+    assert!(drawn_composition(&h, arabic).is_some(), "Arabic composition is painted immediately");
+
+    h.event(egui::Event::Ime(egui::ImeEvent::Commit(arabic.into())));
+    h.app_frame();
+    h.event(egui::Event::Text(" ١٢٣".into()));
+    h.app_frame();
+    let body = |h: &H| h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body).trim_end().to_owned();
+    assert_eq!(body(&h), "مَرْحَبًا ١٢٣", "IME commits and hardware text preserve Arabic marks, digits and spaces");
+
+    h.event(egui::Event::Key { key: egui::Key::Backspace, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+    h.app_frame();
+    assert_eq!(body(&h), "مَرْحَبًا ١٢", "Backspace deletes one logical character");
+
+    h.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+    h.app_frame();
+    assert!(h.state().session.doc.body.len() > 1, "Enter starts a new paragraph");
+}
+
 /// A harness of `app` for the composition tests, past the frames the canvas needs to take focus.
 fn composing_harness(app: WordApp) -> H {
     let mut h = crate::test_harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(

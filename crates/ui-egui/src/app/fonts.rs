@@ -247,18 +247,26 @@ mod tests {
                 !ja_stack.chain(&FontRef::proportional()).first().is_some_and(|name| embedded_arabic.contains(name)),
                 "CJK UI does not lead with an Arabic face"
             );
-            paint(&ar_ctx, "مرحبا");
-            assert!(ar_ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::proportional(14.0), 'ع')), "embedded Arabic face draws Arabic text");
+            let arabic = "مَرْحَبًا ١٢٣";
+            paint(&ar_ctx, arabic);
+            assert!(
+                arabic.chars().all(|c| c.is_whitespace() || ar_ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::proportional(14.0), c))),
+                "embedded Arabic face draws letters, marks and Arabic-Indic digits"
+            );
             assert!(on_demand_registered(&ar_ctx).is_empty(), "no installed Arabic system font is read when an embedded Arabic face covers Arabic");
         } else {
-            paint(&ar_ctx, "مرحبا");
+            let arabic = "مَرْحَبًا ١٢٣";
+            paint(&ar_ctx, arabic);
             let registered = on_demand_registered(&ar_ctx);
             let arabic_candidates = SystemCandidates.files("Arab", None);
             assert!(!registered.is_empty() || cfg!(not(any(target_os = "macos", windows))), "macOS and Windows ship an installed Arabic font");
             if !registered.is_empty() {
                 assert_eq!(registered.len(), 1, "Arabic text registers one installed Arabic face");
                 assert!(arabic_candidates.contains(&registered[0].1), "registered face {:?} came from Arabic system candidates", registered[0].1);
-                assert!(ar_ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::proportional(14.0), 'ع')), "installed Arabic system font draws Arabic text");
+                assert!(
+                    arabic.chars().all(|c| c.is_whitespace() || ar_ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::proportional(14.0), c))),
+                    "installed Arabic system font draws letters, marks and Arabic-Indic digits"
+                );
             }
         }
 

@@ -22,6 +22,7 @@ import android.provider.Settings;
 import android.os.Environment;
 import android.os.Build;
 import android.os.Looper;
+import android.graphics.RectF;
 import android.widget.Toast;
 import android.provider.OpenableColumns;
 import android.view.View;
@@ -77,7 +78,10 @@ public class WordCraftActivity extends NativeActivity {
     private final Map<String, Tracked> tracked = new HashMap<>();
     private boolean pickSave;
     private final ConcurrentLinkedQueue<String> typed = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<String> imeEvents = new ConcurrentLinkedQueue<>();
     private ImeLayout ime;
+    private RectF lastImeCursorRect;
+    private float lastImeCursorScale;
     private View nativeView;
     private volatile boolean wantKeyboard;
     private final ConcurrentLinkedQueue<String> pictures = new ConcurrentLinkedQueue<>();
@@ -696,13 +700,38 @@ public class WordCraftActivity extends NativeActivity {
             Log.i(TAG, "ctrl key " + KeyEvent.keyCodeToString(event.getKeyCode()) + " action=" + event.getAction()
                     + " meta=0x" + Integer.toHexString(event.getMetaState()) + " device=" + event.getDeviceId());
         }
+        if (ime != null && ime.hasFocus()) {
+            String key = null;
+            switch (event.getKeyCode()) {
+                case KeyEvent.KEYCODE_DEL: key = "Backspace"; break;
+                case KeyEvent.KEYCODE_FORWARD_DEL: key = "Delete"; break;
+                case KeyEvent.KEYCODE_ENTER: key = "Enter"; break;
+            }
+            if (key != null && !event.isCtrlPressed() && !event.isAltPressed() && !event.isMetaPressed()) {
+                imeEvents.add("key:" + key + ":" + (event.getAction() == KeyEvent.ACTION_DOWN ? "1" : "0")
+                        + ":" + (event.getRepeatCount() > 0 ? "1" : "0"));
+                return true;
+            }
+            if (event.getAction() == KeyEvent.ACTION_MULTIPLE && event.getCharacters() != null
+                    && !event.isCtrlPressed() && !event.isAltPressed() && !event.isMetaPressed()) {
+                enqueueCommittedText(event.getCharacters());
+                return true;
+            }
+            if (event.getAction() == KeyEvent.ACTION_DOWN
+                    && !event.isCtrlPressed() && !event.isAltPressed() && !event.isMetaPressed()) {
+                int codePoint = event.getUnicodeChar(event.getMetaState());
+                if (Character.isValidCodePoint(codePoint) && !Character.isISOControl(codePoint)) {
+                    enqueueCommittedText(new String(Character.toChars(codePoint)));
+                    return true;
+                }
+            }
+        }
         return super.dispatchKeyEvent(event);
     }
 
     /**
-     * Holds the app's own view and gives the on-screen keyboard a real text connection. Single letters still go the
-     * way they always did (as key presses); whole words and pasted text (the keyboard's clipboard strip) are
-     * handed to the app through pollTyped().
+     * Holds the app's own view and gives the on-screen keyboard a real text connection. Text and
+     * composition are forwarded as UTF-8 strings; key codes are used only for editing keys.
      */
     private class ImeLayout extends FrameLayout {
         ImeLayout(Context context) {
@@ -718,7 +747,7 @@ public class WordCraftActivity extends NativeActivity {
 
         @Override public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
             Log.i(TAG, "keyboard asked for a connection");
-            outAttrs.inputType = InputType.TYPE_NULL;
+            outAttrs.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT;
             final String[] pictureTypes = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/*"};
             try {
                 EditorInfo.class.getField("contentMimeTypes").set(outAttrs, pictureTypes);
@@ -732,11 +761,7 @@ public class WordCraftActivity extends NativeActivity {
             outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_ACTION_NONE;
             return new BaseInputConnection(this, false) {
                 @Override public boolean commitText(CharSequence text, int newCursorPosition) {
-                    if (text != null && text.length() > 1) {
-                        Log.i(TAG, "keyboard handed over " + text.length() + " characters");
-                        typed.add(text.toString());
-                        return true;
-                    }
+                    enqueueCommittedText(text);
                     return super.commitText(text, newCursorPosition);
                 }
 
@@ -764,12 +789,47 @@ public class WordCraftActivity extends NativeActivity {
                         }
                         return true;
                     }
+                    if (event.getAction() == KeyEvent.ACTION_MULTIPLE && event.getCharacters() != null) {
+                        enqueueCommittedText(event.getCharacters());
+                        return true;
+                    }
+                    if (event.getAction() != KeyEvent.ACTION_DOWN && event.getAction() != KeyEvent.ACTION_UP) {
+                        return super.sendKeyEvent(event);
+                    }
+                    String key = null;
+                    switch (event.getKeyCode()) {
+                        case KeyEvent.KEYCODE_DEL: key = "Backspace"; break;
+                        case KeyEvent.KEYCODE_FORWARD_DEL: key = "Delete"; break;
+                        case KeyEvent.KEYCODE_ENTER: key = "Enter"; break;
+                    }
+                    if (key != null) {
+                        imeEvents.add("key:" + key + ":" + (event.getAction() == KeyEvent.ACTION_DOWN ? "1" : "0")
+                                + ":" + (event.getRepeatCount() > 0 ? "1" : "0"));
+                        return true;
+                    }
+                    if (event.getAction() == KeyEvent.ACTION_DOWN
+                            && !event.isCtrlPressed() && !event.isAltPressed() && !event.isMetaPressed()) {
+                        int codePoint = event.getUnicodeChar(event.getMetaState());
+                        if (Character.isValidCodePoint(codePoint) && !Character.isISOControl(codePoint)) {
+                            enqueueCommittedText(new String(Character.toChars(codePoint)));
+                            return true;
+                        }
+                    }
                     return super.sendKeyEvent(event);
                 }
 
                 @Override public boolean setComposingText(CharSequence text, int newCursorPosition) {
-                    Log.i(TAG, "keyboard composing text, " + (text == null ? 0 : text.length()) + " characters");
+                    String composing = text == null ? "" : text.toString();
+                    int cursor = newCursorPosition > 0 ? composing.length() + newCursorPosition - 1 : newCursorPosition;
+                    cursor = Math.max(0, Math.min(cursor, composing.length()));
+                    int cursorChars = composing.codePointCount(0, cursor);
+                    imeEvents.add("preedit:" + cursorChars + ":" + composing);
                     return super.setComposingText(text, newCursorPosition);
+                }
+
+                @Override public boolean finishComposingText() {
+                    imeEvents.add("preedit:0:");
+                    return super.finishComposingText();
                 }
 
                 @Override public boolean performEditorAction(int actionCode) {
@@ -808,18 +868,33 @@ public class WordCraftActivity extends NativeActivity {
 
                 // Backspace and Delete as key presses, which is what the app understands.
                 @Override public boolean deleteSurroundingText(int before, int after) {
-                    for (int i = 0; i < before; i++) {
-                        sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL));
-                        sendKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL));
-                    }
-                    for (int i = 0; i < after; i++) {
-                        sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_FORWARD_DEL));
-                        sendKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_FORWARD_DEL));
-                    }
-                    return true;
+                    if (before > 0 || after > 0) imeEvents.add("delete:" + before + ":" + after);
+                    return super.deleteSurroundingText(before, after);
+                }
+
+                @Override public boolean deleteSurroundingTextInCodePoints(int before, int after) {
+                    if (before > 0 || after > 0) imeEvents.add("delete:" + before + ":" + after);
+                    return super.deleteSurroundingTextInCodePoints(before, after);
                 }
             };
         }
+    }
+
+    /** Queue text commits while translating line breaks into document Enter keys. */
+    private void enqueueCommittedText(CharSequence text) {
+        if (text == null || text.length() == 0) return;
+        String value = text.toString();
+        int start = 0;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c != '\n' && c != '\r') continue;
+            if (i > start) imeEvents.add("commit:" + value.substring(start, i));
+            if (c == '\r' && i + 1 < value.length() && value.charAt(i + 1) == '\n') i++;
+            imeEvents.add("key:Enter:1:0");
+            imeEvents.add("key:Enter:0:0");
+            start = i + 1;
+        }
+        if (start < value.length()) imeEvents.add("commit:" + value.substring(start));
     }
 
     /** Whether the keyboard is on screen right now. */
@@ -847,7 +922,7 @@ public class WordCraftActivity extends NativeActivity {
                         Log.i(TAG, "keyboard was hidden again after " + delay + " ms: showing it");
                         InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
                         ime.requestFocus();
-                        imm.showSoftInput(ime, 0);
+                        imm.showSoftInput(ime, InputMethodManager.SHOW_IMPLICIT);
                     }
                 }
             }, delay);
@@ -860,7 +935,7 @@ public class WordCraftActivity extends NativeActivity {
             ime.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
             ime.requestFocus();
             if (!imm.isActive(ime)) imm.restartInput(ime);
-            boolean shown = imm.showSoftInput(ime, 0);
+            boolean shown = imm.showSoftInput(ime, InputMethodManager.SHOW_IMPLICIT);
             Log.i(TAG, "show keyboard: attempts left=" + attemptsLeft + " shown=" + shown + " focus=" + ime.hasFocus()
                 + " windowFocus=" + ime.hasWindowFocus() + " active=" + imm.isActive(ime) + " accepting=" + imm.isAcceptingText());
             if (!shown && attemptsLeft > 0) {
@@ -873,7 +948,7 @@ public class WordCraftActivity extends NativeActivity {
                 // Last resort: the way the keyboard was always shown (no clipboard strip, but it appears).
                 ime.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
                 nativeView.requestFocus();
-                imm.showSoftInput(nativeView, 0);
+                imm.showSoftInput(nativeView, InputMethodManager.SHOW_IMPLICIT);
             }
         } catch (Exception e) {
             // The keyboard keeps working the way it did before.
@@ -898,10 +973,43 @@ public class WordCraftActivity extends NativeActivity {
         });
     }
 
+    /** Called from Rust with the current egui caret rectangle in logical points. */
+    public void updateImeCursorRect(final float left, final float top, final float right, final float bottom, final float scale) {
+        if (ime == null) return;
+        RectF cursor = new RectF(left, top, right, bottom);
+        if (cursor.equals(lastImeCursorRect) && Float.compare(scale, lastImeCursorScale) == 0) return;
+        lastImeCursorRect = cursor;
+        lastImeCursorScale = scale;
+        ime.post(new Runnable() {
+            @Override public void run() {
+                if (ime == null || !ime.hasFocus() || Build.VERSION.SDK_INT < 21) return;
+                int[] location = new int[2];
+                ime.getLocationOnScreen(location);
+                float x = location[0] + left * scale;
+                float yTop = location[1] + top * scale;
+                float yBottom = location[1] + bottom * scale;
+                RectF visible = new RectF(location[0], location[1], location[0] + ime.getWidth(), location[1] + ime.getHeight());
+                int flags = visible.contains(x, yTop) ? android.view.inputmethod.CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION
+                        : android.view.inputmethod.CursorAnchorInfo.FLAG_HAS_INVISIBLE_REGION;
+                android.view.inputmethod.CursorAnchorInfo info = new android.view.inputmethod.CursorAnchorInfo.Builder()
+                        .setInsertionMarkerLocation(x, yTop, yBottom, yBottom, flags)
+                        .build();
+                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                imm.updateCursorAnchorInfo(ime, info);
+            }
+        });
+    }
+
     /** Called from Rust: text the keyboard handed over (a paste or a whole word), or "". */
     public String pollTyped() {
         String text = typed.poll();
         return text == null ? "" : text;
+    }
+
+    /** Called from Rust: the next commit, composition, deletion or editing-key event, or "". */
+    public String pollImeEvent() {
+        String event = imeEvents.poll();
+        return event == null ? "" : event;
     }
 
     /** Called from Rust: a picture the keyboard handed over (a file path), or "". */
