@@ -31,6 +31,12 @@ use wordcraft_ui_egui::{Services, WordApp};
 const HOLD: f64 = 0.45;
 /// How far (points) a finger may wander and still count as held.
 const SLOP: f32 = 10.0;
+/// Minimum lift speed for a touch scroll to coast.
+const FLING_THRESHOLD: f32 = 80.0;
+/// Touch-scroll deceleration in screen points per second squared.
+const FLING_DECELERATION: f32 = 2400.0;
+/// Limit lift-speed estimates when Android delivers moves unusually close together.
+const FLING_MAX_SPEED: f32 = 3200.0;
 
 #[derive(PartialEq)]
 enum Mode {
@@ -48,6 +54,8 @@ struct Gesture {
     start: egui::Pos2,
     last: egui::Pos2,
     started_at: f64,
+    last_at: f64,
+    velocity: egui::Vec2,
     mode: Mode,
     /// Whether holding still may start a text selection (the tool selects text).
     hold_selects: bool,
@@ -64,9 +72,18 @@ struct Touch {
     menu_at: Option<egui::Pos2>,
     /// A finger tapped the document this frame (not a swipe or a hold).
     tapped: bool,
+    /// A touch scroll coasting after its finger lifted.
+    fling: Option<Fling>,
     /// Events held back for the next frames, so a press and its release never share a frame (the page view
     /// counts clicks from the press, as it would for a real tap).
     later: std::collections::VecDeque<Vec<egui::Event>>,
+}
+
+struct Fling {
+    at: egui::Pos2,
+    velocity: egui::Vec2,
+    last_at: f64,
+    started: bool,
 }
 
 fn wheel(delta: egui::Vec2, phase: egui::TouchPhase, modifiers: egui::Modifiers) -> egui::Event {
@@ -79,6 +96,14 @@ fn press(pos: egui::Pos2, button: egui::PointerButton, modifiers: egui::Modifier
 
 fn release(pos: egui::Pos2, button: egui::PointerButton, modifiers: egui::Modifiers) -> egui::Event {
     egui::Event::PointerButton { pos, button, pressed: false, modifiers }
+}
+
+fn limited_velocity(velocity: egui::Vec2) -> egui::Vec2 {
+    if !velocity.is_finite() {
+        return egui::Vec2::ZERO;
+    }
+    let speed = velocity.length();
+    if speed > FLING_MAX_SPEED { velocity * (FLING_MAX_SPEED / speed) } else { velocity }
 }
 
 /// When the last formatted copy was put on the Android clipboard: egui also reports the plain text of
@@ -186,6 +211,8 @@ impl App {
     fn filter_touch(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         let now = raw.time.unwrap_or(0.0);
         let page = ctx.data(|d| d.get_temp::<Option<(egui::Rect, bool)>>(egui::Id::unique("android.page_rect"))).flatten();
+        let scrollbar = ctx.data(|d| d.get_temp::<Option<egui::Rect>>(egui::Id::unique("android.scrollbar_rect"))).flatten();
+        let scroll_metrics = ctx.data(|d| d.get_temp::<Option<(f64, f64, f64, f64, f64, f64)>>(egui::Id::unique("android.scroll_metrics")).flatten());
         let modifiers = egui::Modifiers::NONE;
         let t = &mut self.touch;
         let mut out = Vec::with_capacity(raw.events.len() + 4);
@@ -202,10 +229,23 @@ impl App {
                 match phase {
                     egui::TouchPhase::Start => {
                         t.fingers += 1;
+                        if t.fling.take().is_some_and(|fling| fling.started) {
+                            out.push(wheel(egui::Vec2::ZERO, egui::TouchPhase::End, modifiers));
+                        }
                         // A second finger is a pinch: never a scroll or a selection.
-                        t.gesture = (t.fingers == 1).then(|| page.filter(|(rect, _)| rect.contains(*pos))).flatten().map(|(_, hold_selects)| {
-                            Gesture { id: *id, start: *pos, last: *pos, started_at: now, mode: Mode::Pending, hold_selects }
-                        });
+                        t.gesture = (t.fingers == 1 && !scrollbar.is_some_and(|rect| rect.contains(*pos)))
+                            .then(|| page.filter(|(rect, _)| rect.contains(*pos)))
+                            .flatten()
+                            .map(|(_, hold_selects)| Gesture {
+                                id: *id,
+                                start: *pos,
+                                last: *pos,
+                                started_at: now,
+                                last_at: now,
+                                velocity: egui::Vec2::ZERO,
+                                mode: Mode::Pending,
+                                hold_selects,
+                            });
                         if t.fingers > 1 {
                             // A pinch needs a pointer position (the page only zooms under the pointer).
                             t.drop_pointer = false;
@@ -221,15 +261,26 @@ impl App {
                             match g.mode {
                                 Mode::Pending if pos.distance(g.start) > SLOP => {
                                     g.mode = Mode::Scroll;
+                                    let delta = *pos - g.start;
+                                    let elapsed = (now - g.last_at).max(0.001) as f32;
+                                    g.velocity = limited_velocity(delta / elapsed);
                                     // egui scrolls the area under the pointer: say where the finger is.
                                     out.push(egui::Event::PointerMoved(*pos));
-                                    out.push(wheel(*pos - g.start, egui::TouchPhase::Start, modifiers));
+                                    out.push(wheel(delta, egui::TouchPhase::Start, modifiers));
                                     g.last = *pos;
+                                    g.last_at = now;
                                 }
                                 Mode::Scroll => {
+                                    let delta = *pos - g.last;
+                                    let elapsed = (now - g.last_at).max(0.001) as f32;
+                                    let sample = delta / elapsed;
+                                    if sample.is_finite() {
+                                        g.velocity = limited_velocity(g.velocity * 0.35 + sample * 0.65);
+                                    }
                                     out.push(egui::Event::PointerMoved(*pos));
-                                    out.push(wheel(*pos - g.last, egui::TouchPhase::Move, modifiers));
+                                    out.push(wheel(delta, egui::TouchPhase::Move, modifiers));
                                     g.last = *pos;
+                                    g.last_at = now;
                                 }
                                 _ => {}
                             }
@@ -249,6 +300,19 @@ impl App {
                                     ctx.request_repaint();
                                 }
                                 Mode::Scroll => {
+                                    let delta = *pos - g.last;
+                                    if delta != egui::Vec2::ZERO {
+                                        let elapsed = (now - g.last_at).max(0.001) as f32;
+                                        let sample = delta / elapsed;
+                                        if sample.is_finite() {
+                                            g.velocity = limited_velocity(g.velocity * 0.35 + sample * 0.65);
+                                        }
+                                        out.push(egui::Event::PointerMoved(*pos));
+                                        out.push(wheel(delta, egui::TouchPhase::Move, modifiers));
+                                    }
+                                    if ended && now - g.last_at < 0.15 && g.velocity.length() >= FLING_THRESHOLD {
+                                        t.fling = Some(Fling { at: *pos, velocity: g.velocity, last_at: now, started: false });
+                                    }
                                     out.push(wheel(egui::Vec2::ZERO, egui::TouchPhase::End, modifiers));
                                     out.push(egui::Event::PointerGone);
                                 }
@@ -261,6 +325,11 @@ impl App {
                 // Touch events always go on: egui measures pinch zoom from them.
                 out.push(event);
                 continue;
+            }
+            if t.fingers == 0 && matches!(event, egui::Event::MouseWheel { .. } | egui::Event::PointerButton { pressed: true, .. }) {
+                if t.fling.take().is_some_and(|fling| fling.started) {
+                    out.push(wheel(egui::Vec2::ZERO, egui::TouchPhase::End, modifiers));
+                }
             }
             if matches!(event, egui::Event::PointerGone) {
                 // The finger is up. A held-then-selected text opens its menu (Copy, Highlight…) where it lifted.
@@ -296,6 +365,40 @@ impl App {
         if t.gesture.as_ref().is_some_and(|g| g.mode == Mode::Pending && g.hold_selects) {
             // No event arrives while the finger rests: wake up to notice the hold.
             ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if t.fingers == 0
+            && let Some(fling) = t.fling.as_mut()
+        {
+            let elapsed = (now - fling.last_at).clamp(0.0, 0.05) as f32;
+            fling.last_at = now;
+            if let Some((left, min_left, max_left, top, min_top, max_top)) = scroll_metrics {
+                if (left <= min_left + 0.5 && fling.velocity.x > 0.0) || (left >= max_left - 0.5 && fling.velocity.x < 0.0) {
+                    fling.velocity.x = 0.0;
+                }
+                if (top <= min_top + 0.5 && fling.velocity.y > 0.0) || (top >= max_top - 0.5 && fling.velocity.y < 0.0) {
+                    fling.velocity.y = 0.0;
+                }
+            }
+            let speed = fling.velocity.length();
+            let next_speed = (speed - FLING_DECELERATION * elapsed).max(0.0);
+            let phase = if fling.started { egui::TouchPhase::Move } else { egui::TouchPhase::Start };
+            if elapsed > 0.0 && speed > 0.0 {
+                let distance = (speed + next_speed) * 0.5 * elapsed;
+                let delta = fling.velocity * (distance / speed);
+                out.push(egui::Event::PointerMoved(fling.at));
+                out.push(wheel(delta, phase, modifiers));
+                fling.velocity *= next_speed / speed;
+                fling.started = true;
+            }
+            if next_speed <= FLING_THRESHOLD {
+                if fling.started {
+                    out.push(wheel(egui::Vec2::ZERO, egui::TouchPhase::End, modifiers));
+                    out.push(egui::Event::PointerGone);
+                }
+                t.fling = None;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
         }
         raw.events = out;
         // Where a tap landed this frame (the page view clears its text selection there).
