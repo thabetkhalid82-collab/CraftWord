@@ -126,7 +126,20 @@ pub(crate) fn page_border_rules(s: &SectionProps) -> Vec<Placed> {
     let mut v = Vec::new();
     if let Some(b) = &s.page_borders {
         let sp = |e: &Option<Border>| e.map(|x| x.space).unwrap_or(24.0);
-        let (x0, x1, y0, y1) = (sp(&b.left), s.page_w - sp(&b.right), sp(&b.top), s.page_h - sp(&b.bottom));
+        // Each side keeps its own distance. Measured from the page edge (the default) or, with
+        // `offsetFrom="text"`, outward from the text area, which here includes header and footer.
+        let (x0, x1, y0, y1) = if s.page_borders_from_text {
+            let top = s.margin_top.min(s.header.max(0.0));
+            let bottom = s.margin_bottom.min(s.footer.max(0.0));
+            (
+                (s.margin_left + s.gutter - sp(&b.left)).max(0.0),
+                (s.page_w - s.margin_right.max(0.0) + sp(&b.right)).min(s.page_w),
+                (top - sp(&b.top)).max(0.0),
+                (s.page_h - bottom + sp(&b.bottom)).min(s.page_h),
+            )
+        } else {
+            (sp(&b.left), s.page_w - sp(&b.right), sp(&b.top), s.page_h - sp(&b.bottom))
+        };
         box_rules(&mut v, (x0, y0, x1, y1), [b.top, b.bottom, b.left, b.right], [false; 2]);
     }
     v

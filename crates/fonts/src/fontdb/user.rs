@@ -556,6 +556,12 @@ impl FontDb {
         Ok(font)
     }
 
+    /// A font replacement was chosen or cleared ([`crate::word::set_replacement`]): layouts and
+    /// font lists watching [`FontDb::generation`] redo themselves.
+    pub fn fonts_replaced(&self) {
+        self.fonts_changed();
+    }
+
     /// Forget cached fallback choices and tell watchers ([`FontDb::generation`]).
     fn fonts_changed(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
@@ -601,6 +607,7 @@ impl FontDb {
     /// why).
     pub fn load_user_fonts(&self, dir: &Path) -> (Vec<UserFont>, Vec<(String, String)>) {
         self.write_user().dir = Some(dir.to_path_buf());
+        crate::word::load_replacements(dir);
         let mut loaded = Vec::new();
         let mut skipped = Vec::new();
         let Ok(rd) = std::fs::read_dir(dir) else { return (loaded, skipped) };

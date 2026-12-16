@@ -1,0 +1,39 @@
+[package]
+name = "wordcraft-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "WordCraft for Android (NativeActivity host for the shared egui UI)"
+
+[lib]
+name = "wordcraft_android"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wordcraft-engine = { workspace = true }
+wordcraft-fonts = { workspace = true }
+wordcraft-ui-egui = { workspace = true }
+eframe = { workspace = true, features = ["android-native-activity", "wgpu", "default_fonts"] }
+egui = { workspace = true }
+log = { workspace = true }
+serde_json = { workspace = true }
+# Workspace-wide this crate is `default-features = false` (no codecs); PNG is the one format Java ever
+# writes a copied picture as, to decode it for `AndroidClipboard::read_image`.
+image = { workspace = true, features = ["png"] }
+# The shared UI code no longer takes a file dialog or clipboard through `Services` (it now reaches both
+# through a `craft::host::Host` and an installed `craft::platform::clipboard::Clipboard`, the same way the
+# desktop and web apps do), so this app now talks to `craft` directly to provide its own Android-backed ones.
+craft = { workspace = true, features = [
+    "ui", "automation", "automation-agents", "codepage", "keymap", "platform", "quit", "settings",
+    "color", "color-ui", "control", "draw", "font-manager", "gpu", "menu", "pages", "print", "review", "table", "text",
+    "text-find", "window",
+] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.15"
+android-activity = { version = "0.6", features = ["native-activity"] }
+jni = "0.21"
+
+[lints]
+workspace = true

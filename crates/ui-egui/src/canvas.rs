@@ -915,6 +915,11 @@ fn show_pages(app: &mut WordApp, ui: &mut Ui, layout: &Arc<DocLayout>, full: Rec
         .access(&describer)
         .show(ui, |ui, body| {
             body_rect = body.rect;
+            // (Android) the document area, for swipe-to-scroll and hold-to-select; none while a dialog is open.
+            ui.ctx().data_mut(|d| {
+                let key = egui::Id::unique("android.page_rect");
+                d.insert_temp(key, if app.dialog_host.is_empty() { Some((body_rect, true)) } else { None::<(Rect, bool)> });
+            });
             body_view = Some(body.view);
             // Canvas controls take their presses first, then the tool host runs, then the caret shows over them.
             TextMarks::over(body.pages).areas(&areas).show_at(ui, body.rect);

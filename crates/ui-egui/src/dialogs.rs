@@ -21,6 +21,7 @@ mod link;
 mod macros;
 mod mailings;
 pub(crate) mod merge_dialogs;
+mod missing_fonts;
 mod page_setup;
 mod paragraph;
 mod paste_special;
@@ -61,6 +62,7 @@ fn route(app: &mut WordApp, name: &str, params: &Value, parent: Option<DialogId>
         }
         "fontDownload" => crate::font_download::open(app, name, params, parent),
         "font" => font::open(app, name, params, parent),
+        "missingFonts" => missing_fonts::open(app, name, params, parent),
         // The font colour's More Colors… (the colour picker keeps its own answer route).
         "colors" => crate::colors::open(app, name, params),
         "phonetic" => phonetic::open(app, name, params, parent),

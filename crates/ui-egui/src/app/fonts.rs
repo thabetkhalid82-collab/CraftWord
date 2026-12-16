@@ -100,6 +100,15 @@ impl WordApp {
     /// Fonts were added or removed (a command, the web shell loading stored fonts): lay out
     /// again and refresh the font lists and their previews.
     pub(crate) fn watch_fonts(&mut self, ctx: &egui::Context) {
+        // Tell the person once when the open document uses fonts this device lacks.
+        static NOTIFIED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let missing = wordcraft_fonts::word::missing_families(false).len();
+        if missing != NOTIFIED.swap(missing, std::sync::atomic::Ordering::Relaxed) && missing > 0 {
+            self.status(crate::i18n::fmt(
+                tl!("{n} fonts in this document aren't installed. Choose replacements in Home › Font › Replace Missing Font…"),
+                &[("n", &missing.to_string())],
+            ));
+        }
         let db = wordcraft_fonts::FontDb::global();
         let generation = db.generation();
         if generation == self.font_generation {
