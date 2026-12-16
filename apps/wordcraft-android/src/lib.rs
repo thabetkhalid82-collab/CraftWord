@@ -745,6 +745,60 @@ impl eframe::App for App {
                 _ => Some(event),
             })
             .collect();
+        while IME_BRIDGE && let Some(event) = read_string(&self.android, "pollImeEvent").filter(|event| !event.is_empty()) {
+            let event = if let Some(text) = event.strip_prefix("commit:") {
+                Some(egui::Event::Ime(egui::ImeEvent::Commit(text.to_owned())))
+            } else if let Some(preedit) = event.strip_prefix("preedit:") {
+                match preedit.split_once(':').and_then(|(cursor, text)| cursor.parse::<usize>().ok().map(|cursor| (cursor, text))) {
+                    Some((cursor, text)) => {
+                        Some(egui::Event::Ime(egui::ImeEvent::Preedit { text: text.to_owned(), active_range_chars: Some(cursor..cursor) }))
+                    }
+                    None => {
+                        log::warn!("invalid Android IME composition event");
+                        None
+                    }
+                }
+            } else if let Some(counts) = event.strip_prefix("delete:") {
+                let mut counts = counts.split(':').filter_map(|n| n.parse::<usize>().ok());
+                match (counts.next(), counts.next()) {
+                    (Some(before_chars), Some(after_chars)) => {
+                        Some(egui::Event::Ime(egui::ImeEvent::DeleteSurrounding { before_chars, after_chars }))
+                    }
+                    _ => {
+                        log::warn!("invalid Android IME deletion event");
+                        None
+                    }
+                }
+            } else if let Some(key) = event.strip_prefix("key:") {
+                let mut parts = key.split(':');
+                let (name, pressed, repeat) = (parts.next(), parts.next(), parts.next());
+                let key = match name {
+                    Some("Backspace") => Some(egui::Key::Backspace),
+                    Some("Delete") => Some(egui::Key::Delete),
+                    Some("Enter") => Some(egui::Key::Enter),
+                    _ => None,
+                };
+                match (key, pressed, repeat) {
+                    (Some(key), Some(pressed), Some(repeat)) => Some(egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: pressed == "1",
+                        repeat: repeat == "1",
+                        modifiers: egui::Modifiers::NONE,
+                    }),
+                    _ => {
+                        log::warn!("invalid Android IME key event");
+                        None
+                    }
+                }
+            } else {
+                log::warn!("unknown Android IME event");
+                None
+            };
+            if let Some(event) = event {
+                raw.events.push(event);
+            }
+        }
         // The keyboard may have been put away (back gesture, another app): a tap in the document brings it back,
         // but a swipe or a scroll must not.
         if std::mem::take(&mut self.touch.tapped) && IME_BRIDGE && self.ime_wanted {
@@ -786,6 +840,9 @@ impl eframe::App for App {
         self.show_doc_folder_dialog(ui.ctx());
         // Tell the hidden input view when the keyboard is wanted, so the keyboard talks to the app directly.
         let wants = IME_BRIDGE && ui.ctx().output(|o| o.ime.is_some());
+        if wants && let Some(cursor) = ui.ctx().output(|o| o.ime.as_ref().map(|ime| ime.cursor_rect)) {
+            update_ime_cursor(&self.android, cursor, ui.ctx().pixels_per_point());
+        }
         if wants != self.ime_wanted {
             log::info!("text input wanted: {wants}");
             self.ime_wanted = wants;
@@ -1113,6 +1170,19 @@ fn poll_update(app: &AndroidApp) -> Option<String> {
 fn show_keyboard(app: &AndroidApp, show: bool) {
     with_activity(app, |env, activity| {
         env.call_method(activity, "showKeyboard", "(Z)V", &[JValue::Bool(u8::from(show))])?;
+        Ok(())
+    });
+}
+
+/// Keep Android's candidate window on the editor's current insertion point.
+fn update_ime_cursor(app: &AndroidApp, rect: egui::Rect, scale: f32) {
+    with_activity(app, |env, activity| {
+        env.call_method(
+            activity,
+            "updateImeCursorRect",
+            "(FFFFF)V",
+            &[JValue::Float(rect.left()), JValue::Float(rect.top()), JValue::Float(rect.right()), JValue::Float(rect.bottom()), JValue::Float(scale)],
+        )?;
         Ok(())
     });
 }

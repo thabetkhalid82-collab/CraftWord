@@ -52,6 +52,15 @@ fn system_font_dirs_include_the_flatpak_host_folders() {
 }
 
 #[test]
+#[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+fn system_font_dirs_include_android_font_locations() {
+    let dirs = system_font_dirs();
+    for d in ["/system/fonts", "/system/product/fonts", "/product/fonts", "/system_ext/fonts", "/vendor/fonts"] {
+        assert!(dirs.contains(&std::path::PathBuf::from(d)), "{d} missing from {dirs:?}");
+    }
+}
+
+#[test]
 fn a_capped_outline_is_refused_while_it_is_drawn() {
     // #3716 review: a colour glyph's clip outline stops growing at the payload left.
     let db = FontDb::with_font_dirs(Vec::new());
