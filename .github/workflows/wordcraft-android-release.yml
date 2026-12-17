@@ -146,11 +146,12 @@ jobs:
 
           "$BT/zipalign" -f -P 16 4 "$B/unsigned.apk" "$B/aligned.apk"
           APK="dist/WordCraft-${VERSION}-android-arm64-v8a.apk"
+          export WORDCRAFT_KS_PASS="$(tr -d '\r\n' < "$HOME/wordcraft-signing/password.txt")"
           "$BT/apksigner" sign \
-            --ks ~/wordcraft-signing/key.p12 \
-            --key-pass "file:$HOME/wordcraft-signing/password.txt" \
+            --ks "$HOME/wordcraft-signing/key.p12" \
+            --key-pass env:WORDCRAFT_KS_PASS \
             --ks-key-alias wordcraft \
-            --ks-pass "file:$HOME/wordcraft-signing/password.txt" \
+            --ks-pass env:WORDCRAFT_KS_PASS \
             --out "$APK" "$B/aligned.apk"
           "$BT/apksigner" verify --verbose "$APK"
           echo "APK=$APK" >> "$GITHUB_ENV"
