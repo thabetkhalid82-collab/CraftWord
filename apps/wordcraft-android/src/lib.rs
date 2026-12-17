@@ -288,7 +288,7 @@ impl App {
                     }
                     egui::TouchPhase::End | egui::TouchPhase::Cancel => {
                         t.fingers = t.fingers.saturating_sub(1);
-                        if let Some(g) = t.gesture.take_if(|g| g.id == *id) {
+                        if let Some(mut g) = t.gesture.take_if(|g| g.id == *id) {
                             let ended = *phase == egui::TouchPhase::End;
                             match g.mode {
                                 Mode::Pending if ended => {
